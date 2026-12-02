@@ -1965,7 +1965,7 @@ function loadDraft(){
   delete PP.draft.updatedAt;
 }
 function projTabs(){
-  return [['board','Доска задач'],['details','Детали'],['acct','Бухгалтерия'],['equip','Оборудование'],['team','Команда и чек-лист'],['files','Файлы и обсуждение'],['remind','Напоминания']]
+  return [['board','Доска задач'],['details','Детали'],['acct','Бухгалтерия'],['equip','Оборудование'],['team','Команда и чек-лист'],['contacts','Контакты'],['files','Файлы и обсуждение'],['remind','Напоминания']]
     .concat(canViewProjectFinance() ? [['finance','🔒 Финансы']] : [])
     .concat(canViewProjectFinance() || canWriteProjectExpenses() ? [['expenses','🔒 Расходы']] : []);
 }
@@ -1976,7 +1976,7 @@ VIEWS.project = {
       <div id="phead"></div>
       <div class="tabs">${projTabs().map(([k,l])=>`<button class="tab ${PP.tab===k?'on':''}" onclick="App.pTab('${k}')">${l}</button>`).join('')}</div>
       <div id="ppane"></div>
-      <div class="savebar ${['board','equip','expenses'].includes(PP.tab)&&!PP.isNew&&!PP.dirty?'hidden':''}" id="psave">
+      <div class="savebar ${['board','equip','expenses','contacts'].includes(PP.tab)&&!PP.isNew&&!PP.dirty?'hidden':''}" id="psave">
         ${PP.dirty?'<span class="small muted" style="align-self:center">Есть несохранённые изменения</span>':''}
         ${!PP.isNew?`<button class="btn ghost" onclick="App.revertProject()" ${PP.dirty?'':'disabled'}>Отменить</button>`:''}
         <button class="btn" onclick="App.saveProject()">${PP.isNew?'Создать проект':'Сохранить'}</button>
@@ -1991,6 +1991,7 @@ VIEWS.project = {
     renderPHead();
     if(!fromData || PP.tab==='board') renderPane();
     else if(PP.tab==='expenses') renderExpenseSummary();
+    else if(PP.tab==='contacts') renderProjectContacts();
   }
 };
 function renderPHead(){
@@ -2027,6 +2028,90 @@ function markDirty(){
   if(!PP.dirty){ PP.dirty = true; const sb = $('psave'); if(sb){ sb.classList.remove('hidden'); sb.innerHTML = `<span class="small muted" style="align-self:center">Есть несохранённые изменения</span>${!PP.isNew?'<button class="btn ghost" onclick="App.revertProject()">Отменить</button>':''}<button class="btn" onclick="App.saveProject()">${PP.isNew?'Создать проект':'Сохранить'}</button>`; } }
 }
 App.revertProject = () => { PP.dirty = false; loadDraft(); mount(); };
+
+
+const PROJECT_CONTACT_FIELDS = [
+  ['lastName','Фамилия','text'],
+  ['firstName','Имя','text'],
+  ['direction','Направление','text'],
+  ['phone','Телефон','tel'],
+  ['email','Почта','email'],
+  ['telegram','Телеграм','text'],
+  ['social','Соцсети','text']
+];
+const projectContacts = () => projBy(PP.id)?.contacts || [];
+let contactEdit = null;
+let contactPending = false;
+
+function renderProjectContacts(){
+  const list = $('projectContactList');
+  if(!list) return;
+  list.innerHTML = projectContacts().map(contact => `<div class="item-row" style="flex-wrap:wrap">
+    <div class="t" style="overflow-wrap:anywhere">
+      <b>${esc([contact.firstName,contact.lastName].filter(Boolean).join(' ') || contact.direction || 'Контакт')}</b>
+      ${PROJECT_CONTACT_FIELDS.slice(2).filter(([key]) => contact[key]).map(([key,label]) =>
+        `<div class="small muted">${label} · ${esc(contact[key])}</div>`).join('')}
+    </div>
+    <div class="row">
+      <button class="btn sm ghost" data-contact="${esc(contact.id)}" onclick="App.editProjectContact(this.dataset.contact)">Изменить</button>
+      <button class="btn sm ghost" data-contact="${esc(contact.id)}" onclick="App.deleteProjectContact(this.dataset.contact)">Удалить</button>
+    </div></div>`).join('') || '<div class="empty">Контактов пока нет</div>';
+}
+function resetProjectContact(form){
+  contactEdit = null;
+  form.reset();
+  form.querySelector('[type="submit"]').textContent = 'Добавить контакт';
+  form.querySelector('[type="button"]').classList.add('hidden');
+}
+App.cancelProjectContact = () => {
+  const form = $('projectContactForm');
+  if(form && !contactPending) resetProjectContact(form);
+};
+App.editProjectContact = id => {
+  const form = $('projectContactForm');
+  const contact = projectContacts().find(row => row.id === id);
+  if(!form || !contact || contactPending) return;
+  contactEdit = { form, contact };
+  for(const [key] of PROJECT_CONTACT_FIELDS) form.elements.namedItem(key).value = contact[key] || '';
+  form.querySelector('[type="submit"]').textContent = 'Сохранить контакт';
+  form.querySelector('[type="button"]').classList.remove('hidden');
+  form.elements.namedItem('lastName').focus();
+};
+async function changeProjectContact(previous, next, form){
+  const button = form.querySelector('[type="submit"]');
+  contactPending = true;
+  button.disabled = true;
+  try{
+    await DB.changeProjectContact(PP.id, previous, next);
+    if(form.isConnected && (next || contactEdit?.contact.id === previous.id)) resetProjectContact(form);
+    toast(next ? 'Контакт сохранён' : 'Контакт удалён');
+  }catch(error){
+    if(error.code === 'contact-conflict'){
+      if(form.isConnected) resetProjectContact(form);
+      toast('Контакт уже изменился. Открой актуальную запись.', '⚠️');
+    }else{
+      toast('Не удалось сохранить изменение контакта.', '⚠️');
+    }
+  }finally{
+    contactPending = false;
+    button.disabled = false;
+  }
+}
+App.saveProjectContact = event => {
+  event.preventDefault();
+  if(!PP.id || PP.isNew || contactPending) return;
+  const form = event.currentTarget;
+  const fields = Object.fromEntries(PROJECT_CONTACT_FIELDS.map(([key]) => [key,form.elements.namedItem(key).value.trim()]));
+  if(!Object.values(fields).some(Boolean)){ toast('Заполни хотя бы одно поле', '⚠️'); return; }
+  const previous = contactEdit?.form === form ? contactEdit.contact : null;
+  return changeProjectContact(previous, { id:previous?.id || uid('contact_'), ...fields }, form);
+};
+App.deleteProjectContact = id => {
+  const form = $('projectContactForm');
+  const contact = projectContacts().find(row => row.id === id);
+  if(!PP.id || !form || !contact || contactPending || !confirm('Удалить этот контакт?')) return;
+  return changeProjectContact(contact, null, form);
+};
 
 function renderProjectGrants(){
   const el = $('projectFinanceGrants');
@@ -2117,6 +2202,21 @@ function renderPane(){
         </div></div>
         ${S.role === 'owner' && !PP.isNew ? '<div class="form-card" id="projectFinanceGrants" style="margin-top:12px"></div>' : ''}`;
       renderProjectGrants();
+      return;
+    }
+    case 'contacts': {
+      if(PP.isNew){ el.innerHTML = '<div class="info-box">Сначала создай проект, чтобы добавить контакты.</div>'; return; }
+      el.innerHTML = `<form class="form-card" id="projectContactForm" onsubmit="App.saveProjectContact(event)">
+        <div class="g2">
+          ${PROJECT_CONTACT_FIELDS.map(([key,label,type]) => `<div class="field">
+            <label class="lbl" for="project-contact-${key}">${label}</label>
+            <input id="project-contact-${key}" name="${key}" class="inp" type="${type}" maxlength="250">
+          </div>`).join('')}
+        </div>
+        <div class="row"><button class="btn" type="submit">Добавить контакт</button>
+          <button class="btn ghost hidden" type="button" onclick="App.cancelProjectContact()">Отмена</button></div>
+      </form><div id="projectContactList" class="form-card" style="margin-top:12px"></div>`;
+      renderProjectContacts();
       return;
     }
     case 'files': {
@@ -4733,7 +4833,27 @@ window.DB = {
   setProjectGrant: (id, email, key, value) => setDoc(doc(db, 'projects', id, 'financeAccess', email), {
     [key]: value
   }, { merge:true }),
-  saveProject: d => setDoc(doc(db, 'projects', d.id), { ...d, ...stamp() }),
+  saveProject: ({ contacts, ...project }) => {
+    const data = { ...project, ...stamp() };
+    return setDoc(doc(db, 'projects', project.id), data, { mergeFields:Object.keys(data) });
+  },
+  changeProjectContact: (id, previous, next) => runTransaction(db, async tx => {
+    const ref = doc(db, 'projects', id);
+    const snap = await tx.get(ref);
+    if(!snap.exists()) throw new Error('Project not found');
+    const contacts = snap.data().contacts || [];
+    if(previous){
+      const index = contacts.findIndex(contact => contact.id === previous.id);
+      if(index < 0 || Object.keys({ ...contacts[index], ...previous }).some(key => contacts[index][key] !== previous[key])){
+        throw Object.assign(new Error('Contact changed'), { code:'contact-conflict' });
+      }
+      if(next) contacts.splice(index, 1, next);
+      else contacts.splice(index, 1);
+    }else{
+      contacts.push(next);
+    }
+    tx.update(ref, { contacts, ...stamp() });
+  }),
   deleteProject: id => deleteDoc(doc(db, 'projects', id)),
   saveFinance: (id, d) => setDoc(doc(db, 'finance', id), { ...d, projectId: id, ...stamp() }, { merge: true }),
   addProjectExpense: (id, entry) => {
